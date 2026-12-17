@@ -1,0 +1,143 @@
+#!/usr/bin/python3
+"""Create a Launchpad LiveFS if requested, then start a build."""
+
+import json
+import optparse
+import subprocess
+
+from launchpadlib.launchpad import Launchpad
+
+
+LIVEFS_FORMAT = "~OWNER/+livefs/DISTRO/SERIES/NAME"
+CREATE_LIVEFS_COMMAND = """print(lp.livefses.new(
+    owner=sys.argv[-3],
+    distro_series=sys.argv[-1],
+    name=sys.argv[-2],
+    metadata={}).web_link)"""
+
+
+def make_option_parser():
+    parser = optparse.OptionParser(
+        usage="usage: %prog --livefs=PATH [options]",
+        description="Request a build of a Launchpad live filesystem.",
+    )
+    parser.add_option("--ppa", help="use the specified PPA instead of the main archive")
+    parser.add_option(
+        "--livefs",
+        help=f"LiveFS to build, in the form {LIVEFS_FORMAT}",
+        metavar="PATH",
+    )
+    parser.add_option("--arch", default="amd64", help="architecture (default: %default)")
+    parser.add_option(
+        "--pocket", default="Release", help="archive pocket (default: %default)"
+    )
+    parser.add_option(
+        "--project",
+        help="project metadata, optionally in the form PROJECT:SUBPROJECT",
+    )
+    parser.add_option(
+        "--metadata",
+        action="append",
+        default=[],
+        help="metadata override as KEY=JSON_VALUE; may be repeated",
+        metavar="KEY=VALUE",
+    )
+    parser.add_option(
+        "--create-livefs",
+        action="store_true",
+        help="create the LiveFS before requesting the build",
+    )
+    return parser
+
+
+def parse_livefs_path(parser, value):
+    if not value:
+        parser.error("--livefs is required")
+
+    parts = value.split("/")
+    if len(parts) != 5 or parts[1] != "+livefs" or not all(parts):
+        parser.error(f"--livefs must be in the form {LIVEFS_FORMAT}")
+
+    owner, _, distro, series, name = parts
+    if owner.startswith("~"):
+        owner = owner[1:]
+    if not owner:
+        parser.error(f"--livefs must be in the form {LIVEFS_FORMAT}")
+
+    return owner, distro, series, name
+
+
+def create_livefs(owner, distro, series, name):
+    """Create a LiveFS using lp-shell, with arguments kept separate from code."""
+    owner_reference = f"https://api.launchpad.net/devel/~{owner}"
+    distro_series = f"/{distro}/{series}"
+    subprocess.run(
+        [
+            "lp-shell",
+            "production",
+            "devel",
+            "-c",
+            CREATE_LIVEFS_COMMAND,
+            owner_reference,
+            name,
+            distro_series,
+        ],
+        check=True,
+    )
+
+
+def main(argv=None):
+    parser = make_option_parser()
+    options, args = parser.parse_args(argv)
+    if args:
+        parser.error(f"unexpected arguments: {' '.join(args)}")
+
+    owner, distro_name, series_name, name = parse_livefs_path(
+        parser, options.livefs
+    )
+
+    metadata_override = {}
+    if options.project:
+        project, _, subproject = options.project.partition(":")
+        metadata_override["project"] = project
+        if subproject:
+            metadata_override["subproject"] = subproject
+
+    for override in options.metadata:
+        try:
+            key, value = override.split("=", 1)
+        except ValueError:
+            parser.error(f"invalid --metadata value {override!r}; expected KEY=VALUE")
+        try:
+            metadata_override[key] = json.loads(value)
+        except (json.JSONDecodeError, TypeError):
+            metadata_override[key] = value
+
+    if options.create_livefs:
+        create_livefs(owner, distro_name, series_name, name)
+
+    lp = Launchpad.login_with("sru-scanner", "production", version="devel")
+    distro = lp.distributions[distro_name]
+    if options.ppa:
+        archive = lp.archives.getByReference(reference=options.ppa)
+    else:
+        archive = distro.main_archive
+    series = distro.getSeries(name_or_version=series_name)
+    distro_arch_series = series.getDistroArchSeries(archtag=options.arch)
+
+    livefs = lp.livefses.getByName(
+        distro_series=series, owner=lp.people[owner], name=name
+    )
+    build = livefs.requestBuild(
+        archive=archive,
+        distro_arch_series=distro_arch_series,
+        pocket=options.pocket.title(),
+        metadata_override=metadata_override,
+    )
+
+    print(build.web_link)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

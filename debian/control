@@ -1,0 +1,26 @@
+Source: livefs-tool
+Section: utils
+Priority: optional
+Maintainer: Antoine Lassagne <antoine.lassagne@canonical.com>
+Build-Depends:
+ debhelper-compat (= 13),
+ dh-python,
+ help2man,
+ python3,
+ python3-launchpadlib,
+Standards-Version: 4.7.3
+Rules-Requires-Root: no
+
+Package: livefs-tool
+Architecture: all
+Depends:
+ ipython3,
+ lptools,
+ python3-launchpadlib,
+ ${misc:Depends},
+ ${python3:Depends},
+Description: create Launchpad live filesystems and request builds
+ This package provides livefs-tool, a command-line tool for requesting builds
+ of Launchpad live filesystems. It can optionally create the LiveFS first and
+ supports selecting a PPA, architecture, pocket, project, and metadata
+ overrides.
